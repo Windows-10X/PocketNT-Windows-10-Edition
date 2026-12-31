@@ -1,6 +1,6 @@
 <img src="site/static/icon.svg" width="96" height="96" alt="The PocketNT icon: the Android robot with a window in its body">
 
-# PocketNT
+# PocketNT Windows 10
 
 **Run Windows programs on Android, and in beta on Linux and macOS: ARM64 natively, x64 and 32-bit x86 too.**
 
