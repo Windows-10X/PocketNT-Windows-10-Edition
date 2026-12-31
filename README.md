@@ -1,4 +1,4 @@
-<img src="site/static/icon.svg" width="96" height="96" alt="The PocketNT icon: the Android robot with a window in its body">
+<img width="1250" height="1250" alt="icon10" src="https://github.com/user-attachments/assets/7fa7b810-1170-4a3c-be25-33f05140e5eb" alt="The PocketNT icon: the Android robot with a window in its body">
 
 # PocketNT Windows 10
 
