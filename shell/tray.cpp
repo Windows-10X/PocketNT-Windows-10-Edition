@@ -114,7 +114,7 @@ static void draw_toast() {
     c.fill({0, 0, w, h}, ui::kPanel);
     draw_note(c, n, {0, 0, w, h});
     c.symbol(0xE711, {w - px(36), px(8), w - px(8), px(36)}, ui::kFaint, 10);
-    c.panel(px(8), ui::kBorder);
+    c.panel(ui::radius(px(8)), ui::kBorder);
     RECT work = ui::work_area();
     c.show(g_toast, work.right - px(12) - w + g_step * px(24), work.bottom - px(12) - h, 255 - g_step * 50);
 }
@@ -191,14 +191,14 @@ static void draw_list() {
     for (size_t i = g_notes.size(); i-- > first;) {
         const Note &n = g_notes[i];
         RECT r{px(8), y, w - px(8), y + note_height(n, w - px(16))};
-        c.round(r, px(6), ui::kHover);
+        c.round(r, ui::radius(px(6)), ui::kHover);
         draw_note(c, n, r);
         wchar_t time[20];
         GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &n.at, nullptr, time, 20);
         c.text(time, {r.right - px(64), r.top + px(12), r.right - px(12), r.top + px(36)}, ui::kFaint, ui::font(11), DT_RIGHT);
         y = r.bottom + px(8);
     }
-    c.panel(px(8), ui::kBorder);
+    c.panel(ui::radius(px(8)), ui::kBorder);
     c.show(g_list, work.right - px(12) - w, work.bottom - px(12) - h);
 }
 
@@ -286,10 +286,10 @@ static void draw_overflow() {
     c.fill({0, 0, w, h}, ui::kPanel);
     for (int i = on_bar(); i < all; i++) {
         RECT r = cell(i);
-        if (i == g_hover) c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(4), ui::kHover);
+        if (i == g_hover) c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, ui::radius(px(4)), ui::kHover);
         c.icon(icon(i), (r.left + r.right - side) / 2, (r.top + r.bottom - side) / 2, side);
     }
-    c.panel(px(8), ui::kBorder);
+    c.panel(ui::radius(px(8)), ui::kBorder);
     g_corner = {std::clamp<int>(g_middle - w / 2, work.left + px(12), work.right - px(12) - w), work.bottom - px(12) - h};
     c.show(g_overflow, g_corner.x, g_corner.y);
 }

@@ -1,6 +1,8 @@
 #pragma once
 #include "ui.hpp"
 
+#include <string>
+
 namespace taskbar {
 bool start();       // makes the taskbar on its own thread; true once its window exists
 HWND window();
@@ -16,6 +18,9 @@ HICON icon_of(HWND w);
 void bring(HWND w);       // to the front, from the taskbar too
 bool in_the_middle();     // where the icons are
 void changed();           // draws it again
+// Programs that keep a button on the taskbar, by the path of a shortcut or a program.
+bool pinned(const std::wstring &path);
+void set_pinned(const std::wstring &path, bool on);
 RECT tray_rect(int i);    // where an icon of the notification area is, on the screen; the arrow, for one behind it
 void show_tip(const wchar_t *text, int middle, int bottom);
 void hide_tip();

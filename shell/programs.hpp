@@ -14,6 +14,7 @@ struct Program {
     std::wstring also;  // what else a search finds it by: the names of its shortcut and its program
     std::wstring target;  // the program itself, where path is a shortcut to it
     ULONGLONG made = 0;  // when the shortcut was, as a FILETIME
+    std::wstring folder;  // its folder of the Start menu; empty at the top
 };
 
 // Everyone's shortcuts, the user's own, and a few programs of Windows that have none. Needs COM, and
@@ -24,6 +25,10 @@ void start(const Program &p);
 bool can_limit(const Program &p);
 void start_limited(const Program &p);
 bool run_limited(const wchar_t *path, const wchar_t *args, const wchar_t *dir);
+// The icon of a file, and the program that it or the shortcut it is starts.
+HICON icon_for(const std::wstring &path);
+std::wstring target_of(const std::wstring &path);
+
 // Whether a file is this program: by its path (0), by what the shortcut leads to (1), or by its name (2), as with another
 // shortcut to the same program, on the desktop.
 bool is(const Program &p, const std::wstring &path, int by);

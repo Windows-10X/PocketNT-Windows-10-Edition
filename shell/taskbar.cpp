@@ -13,6 +13,7 @@
 
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shlwapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -28,7 +29,18 @@ static constexpr UINT_PTR kClock = 1;
 struct Button {
     HWND window;
     bool alert;  // it wants to be looked at
+    std::wstring exe;
 };
+struct Pin {
+    std::wstring path, exe;
+    HICON icon;
+};
+struct Slot {
+    int pin, window;  // into g_pins and g_buttons; -1: none
+};
+static std::vector<Pin> g_pins;
+static std::vector<Slot> g_slots;
+static constexpr wchar_t kTaskPins[] = L"TaskPins";
 static HWND g_window, g_desktop, g_active, g_tip;
 static std::vector<Button> g_buttons;
 struct PutAway {
@@ -64,6 +76,74 @@ bool in_the_middle() { return g_middle; }
 static void read_align() {
     DWORD v = 0, size = sizeof v;
     g_middle = !RegGetValueW(HKEY_CURRENT_USER, kAdvanced, kAlign, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
+    ui::classic = !g_middle;
+}
+
+static std::wstring exe_of(HWND w) {
+    DWORD id = 0;
+    GetWindowThreadProcessId(w, &id);
+    wchar_t path[MAX_PATH] = L"";
+    DWORD size = MAX_PATH;
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id)) {
+        if (!QueryFullProcessImageNameW(h, 0, path, &size)) path[0] = 0;
+        CloseHandle(h);
+    }
+    return path;
+}
+
+static bool same_file(const std::wstring &a, const std::wstring &b) { return !a.empty() && !lstrcmpiW(a.c_str(), b.c_str()); }
+
+// The pinned programs first, each with its first window if it has one; then the other windows.
+static void arrange() {
+    g_slots.clear();
+    std::vector<bool> used(g_buttons.size());
+    for (int p = 0; p < static_cast<int>(g_pins.size()); p++) {
+        int window = -1;
+        for (size_t i = 0; i < g_buttons.size() && window < 0; i++)
+            if (!used[i] && same_file(g_buttons[i].exe, g_pins[p].exe)) window = static_cast<int>(i), used[i] = true;
+        g_slots.push_back({p, window});
+    }
+    for (int i = 0; i < static_cast<int>(g_buttons.size()); i++)
+        if (!used[i]) g_slots.push_back({-1, i});
+}
+
+static void add_pin(const std::wstring &path) {
+    const std::wstring exe = programs::target_of(path);
+    g_pins.push_back({path, exe, programs::icon_for(path)});
+}
+
+static void read_pins() {
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kTaskPins, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size)) return;
+    std::vector<wchar_t> data(size / 2 + 2);
+    RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kTaskPins, RRF_RT_REG_MULTI_SZ, nullptr, data.data(), &size);
+    for (const wchar_t *p = data.data(); *p; p += lstrlenW(p) + 1) add_pin(p);
+}
+
+static int pin_of(const std::wstring &path) {
+    const std::wstring exe = programs::target_of(path);
+    for (int i = 0; i < static_cast<int>(g_pins.size()); i++)
+        if (same_file(g_pins[i].path, path) || same_file(g_pins[i].exe, exe)) return i;
+    return -1;
+}
+
+bool pinned(const std::wstring &path) { return pin_of(path) >= 0; }
+
+void set_pinned(const std::wstring &path, bool on) {
+    const int at = pin_of(path);
+    if (on == (at >= 0)) return;
+    if (on) {
+        add_pin(path);
+    } else {
+        if (g_pins[at].icon) DestroyIcon(g_pins[at].icon);
+        g_pins.erase(g_pins.begin() + at);
+    }
+    std::wstring all;
+    for (const Pin &p : g_pins) all += p.path + L'\0';
+    all += L'\0';
+    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kTaskPins, REG_MULTI_SZ, all.data(), static_cast<DWORD>(all.size() * 2));
+    arrange();
+    changed();
 }
 
 static RECT rect_of(Place p) {
@@ -72,7 +152,7 @@ static RECT rect_of(Place p) {
     all.right -= g_edge;
     const int arrow = tray::count() > tray::on_bar() ? icon : 0;
     int right = all.right - end - clock - tray - arrow - px(4), first = g_edge;
-    const int n = static_cast<int>(g_buttons.size()), room = right - first - 3 * button - px(4), each = std::min(px(172), n ? room / n : room);
+    const int n = static_cast<int>(g_slots.size()), room = right - first - 3 * button - px(4), each = std::max(1, std::min(button, n ? room / n : button));
     if (g_middle) {
         const int wide = 3 * button + (n ? px(4) + n * each : 0);
         first = std::max(first, std::min<int>((all.right + g_edge - wide) / 2, right - wide));
@@ -106,7 +186,7 @@ static Place place_at(int x) {
         if (in({p})) return {p};
     for (int i = 0; i < tray::on_bar(); i++)
         if (in({Part::Tray, i})) return {Part::Tray, i};
-    for (int i = 0; i < static_cast<int>(g_buttons.size()); i++)
+    for (int i = 0; i < static_cast<int>(g_slots.size()); i++)
         if (in({Part::Window, i})) return {Part::Window, i};
     return {};
 }
@@ -188,7 +268,8 @@ static void refresh() {
     std::erase_if(g_buttons, [&](const Button &b) { return std::find(now.begin(), now.end(), b.window) == now.end(); });
     for (size_t i = now.size(); i-- > 0;)
         if (std::none_of(g_buttons.begin(), g_buttons.end(), [&](const Button &b) { return b.window == now[i]; }))
-            g_buttons.push_back({now[i], false});
+            g_buttons.push_back({now[i], false, exe_of(now[i])});
+    arrange();
     for (PutAway &p : g_put_away) p.gone |= IsIconic(p.window) != 0;
     HWND front = GetForegroundWindow();
     // The window in front stays marked under the shell's own popups.
@@ -276,33 +357,38 @@ static void draw(HDC to) {
     c.fill(all, ui::kBar);
     c.fill({0, 0, all.right, 1}, ui::kBorder);
     auto back = [&](const RECT &r, COLORREF color) {
-        c.round({r.left + px(2), r.top + px(3), r.right - px(2), r.bottom - px(3)}, px(4), color);
+        if (ui::classic) c.fill({r.left, r.top + 1, r.right, r.bottom}, color);
+        else c.round({r.left + px(2), r.top + px(3), r.right - px(2), r.bottom - px(3)}, px(4), color);
     };
     if (g_hover.part != Part::None && g_hover.part != Part::Desktop && g_hover.part != Part::Window) back(rect_of(g_hover), ui::kHover);
 
     RECT start = rect_of({Part::Start});
     if (start::shown()) back(start, ui::kActive);
-    int pane = px(9), gap = px(1), cx = (start.left + start.right) / 2, cy = all.bottom / 2;
+    int pane = ui::classic ? px(8) : px(9), gap = px(1), cx = (start.left + start.right) / 2, cy = all.bottom / 2;
     for (int row = 0; row < 2; row++)
         for (int col = 0; col < 2; col++) {
             int x = col ? cx + gap : cx - gap - pane, y = row ? cy + gap : cy - gap - pane;
-            c.round({x, y, x + pane, y + pane}, px(1), ui::kAccent);
+            c.round({x, y, x + pane, y + pane}, ui::radius(px(1)), ui::classic ? ui::kText : ui::kAccent);
         }
     c.symbol(0xE7C4, rect_of({Part::Tasks}), ui::kText, 16);
-    c.symbol(0xE700, rect_of({Part::Menu}), ui::kText, 16);
+    c.symbol(ui::classic ? 0xE713 : 0xE700, rect_of({Part::Menu}), ui::kText, 16);
 
-    for (int i = 0; i < static_cast<int>(g_buttons.size()); i++) {
-        const Button &b = g_buttons[i];
+    for (int i = 0; i < static_cast<int>(g_slots.size()); i++) {
+        const Slot &slot = g_slots[i];
+        const Button *b = slot.window < 0 ? nullptr : &g_buttons[slot.window];
         RECT r = rect_of({Part::Window, i});
-        bool active = b.window == g_active && !IsIconic(b.window), hover = g_hover == Place{Part::Window, i};
-        if (active || hover || b.alert) back(r, b.alert ? ui::kAlert : active ? ui::kActive : ui::kHover);
-        int side = px(16), x = r.left + px(10);
-        c.icon(icon_of(b.window), x, (r.bottom - side) / 2, side);
-        wchar_t title[128];
-        title_of(b.window, title);
-        c.text(title, {x + side + px(8), r.top, r.right - px(8), r.bottom - px(1)}, ui::kText, ui::font(12));
-        int len = active ? px(18) : px(6), mid = (r.left + r.right) / 2;
-        c.round({mid - len / 2, r.bottom - px(6), mid + len / 2, r.bottom - px(3)}, px(1), active ? ui::kAccent : ui::kFaint);
+        bool active = b && b->window == g_active && !IsIconic(b->window), hover = g_hover == Place{Part::Window, i};
+        if (active || hover || (b && b->alert)) back(r, b && b->alert ? ui::kAlert : active ? ui::kActive : ui::kHover);
+        int side = px(24), mid = (r.left + r.right) / 2;
+        c.icon(b ? icon_of(b->window) : g_pins[slot.pin].icon, mid - side / 2, (r.bottom - side) / 2, side);
+        if (!b) continue;
+        if (ui::classic) {
+            const int in = active ? 0 : px(5);
+            c.fill({r.left + in, r.bottom - px(2), r.right - in, r.bottom}, ui::kAccent);
+        } else {
+            int len = active ? px(18) : px(6);
+            c.round({mid - len / 2, r.bottom - px(6), mid + len / 2, r.bottom - px(3)}, px(1), active ? ui::kAccent : ui::kFaint);
+        }
     }
 
     if (tray::count() > tray::on_bar()) {
@@ -341,7 +427,16 @@ static void show_tip_here() {
         case Part::Tasks: lstrcpynW(text, ui::word(ui::Word::TaskView), 128); break;
         case Part::Menu: lstrcpynW(text, ui::word(ui::Word::AppMenu), 128); break;
         case Part::Desktop: lstrcpynW(text, ui::word(ui::Word::ShowDesktop), 128); break;
-        case Part::Window: title_of(g_buttons[g_hover.index].window, text); break;
+        case Part::Window: {
+            const Slot &slot = g_slots[g_hover.index];
+            if (slot.window >= 0) {
+                title_of(g_buttons[slot.window].window, text);
+            } else {
+                std::wstring name = PathFindFileNameW(g_pins[slot.pin].path.c_str());
+                lstrcpynW(text, name.substr(0, name.rfind(L'.')).c_str(), 128);
+            }
+            break;
+        }
         case Part::Overflow: lstrcpynW(text, ui::word(ui::Word::HiddenIcons), 128); break;
         case Part::Tray: lstrcpynW(text, tray::tip(g_hover.index), 128); break;
         case Part::Clock: GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_LONGDATE, nullptr, nullptr, text, 128, nullptr); break;
@@ -449,7 +544,7 @@ static void menu(POINT at) {
     AppendMenuW(m, MF_STRING, kRun, ui::word(ui::Word::Run));
     AppendMenuW(m, MF_STRING, kDesktop, ui::word(ui::Word::ShowDesktop));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g_middle ? MF_CHECKED : 0), kMiddle, text_of(Text::Middle));
+    AppendMenuW(m, MF_STRING | (g_middle ? MF_CHECKED : 0), kMiddle, L"Windows 11 style");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, kOff, ui::word(ui::Word::ShutDown));
     AppendMenuW(m, MF_STRING, kRestart, ui::word(ui::Word::Restart));
@@ -465,6 +560,7 @@ static void menu(POINT at) {
             const DWORD v = !g_middle;
             RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kAlign, REG_DWORD, &v, sizeof v);
             read_align();
+            look_again();
             changed();
             tell_reach();
             break;
@@ -495,6 +591,26 @@ static void key(const Key &k) {
     }
 }
 
+// A button's own menu: pinning, closing, and the window's menu of Windows.
+static void button_menu(int index, POINT at) {
+    const Slot slot = g_slots[index];
+    const HWND window = slot.window < 0 ? nullptr : g_buttons[slot.window].window;
+    const std::wstring path = slot.pin >= 0 ? g_pins[slot.pin].path : g_buttons[slot.window].exe;
+    enum { kPin = 1, kClose, kWindow };
+    HMENU m = ui::popup_menu();
+    if (!path.empty()) AppendMenuW(m, MF_STRING, kPin, slot.pin >= 0 ? L"Unpin from taskbar" : L"Pin to taskbar");
+    if (window) {
+        AppendMenuW(m, MF_STRING, kWindow, L"Window menu");
+        AppendMenuW(m, MF_STRING, kClose, L"Close window");
+    }
+    SetForegroundWindow(g_window);
+    const UINT command = TrackPopupMenu(m, Canvas::menu(TPM_RETURNCMD | TPM_BOTTOMALIGN), at.x, at.y, 0, g_window, nullptr);
+    DestroyMenu(m);
+    if (command == kPin) set_pinned(path, slot.pin < 0);
+    if (command == kClose) PostMessageW(window, WM_CLOSE, 0, 0);
+    if (command == kWindow) PostMessageW(window, 0x313, 0, MAKELPARAM(at.x, at.y));
+}
+
 static void click(Place p, POINT at) {
     switch (p.part) {
         case Part::Start: start::toggle(); break;
@@ -510,7 +626,14 @@ static void click(Place p, POINT at) {
         case Part::Tray: tray::mouse(p.index, WM_LBUTTONUP, at); break;
         case Part::Window: {
             // The active window's button minimizes it.
-            HWND w = g_buttons[p.index].window;
+            const Slot slot = g_slots[p.index];
+            if (slot.window < 0) {
+                const Pin &pin = g_pins[slot.pin];
+                if (same_file(pin.exe, pin.path) && !lstrcmpiW(PathFindFileNameW(pin.exe.c_str()), L"explorer.exe")) explorer();
+                else ui::open(pin.path.c_str());
+                break;
+            }
+            HWND w = g_buttons[slot.window].window;
             if (w == g_active && !IsIconic(w)) {
                 ShowWindowAsync(w, SW_MINIMIZE);
                 g_active = nullptr;
@@ -644,7 +767,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             Place at = place_at(p.x);
             p = Canvas::on_screen(w, p);
             if (at.part == Part::Tray) tray::mouse(at.index, msg, p);
-            else if (at.part == Part::Window) PostMessageW(g_buttons[at.index].window, 0x313, 0, MAKELPARAM(p.x, p.y));  // its own menu
+            else if (at.part == Part::Window) button_menu(at.index, p);
             else menu(p);
             return 0;
         }
@@ -689,6 +812,7 @@ static DWORD WINAPI run(void *) {
     cls.lpszClassName = L"Shell_TrayWnd";
     RegisterClassExW(&cls);
     read_align();
+    read_pins();
     g_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, cls.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN, 0,
                                0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
     if (g_window) {

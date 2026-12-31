@@ -11,6 +11,10 @@ void keep_theme(const wchar_t *name);
 void load_theme();
 HMENU popup_menu();  // an empty one, dark if the theme is
 
+// The Windows 10 look: square, no gaps, the icons at the left. Centred icons give the Windows 11 look.
+extern bool classic;
+inline int radius(int r) { return classic ? 0 : r; }
+
 void init();
 void refresh_dpi();
 int px(int v);  // from 96 dots an inch to the screen's

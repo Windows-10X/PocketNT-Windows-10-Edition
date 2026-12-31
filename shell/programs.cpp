@@ -111,17 +111,39 @@ static void add(std::vector<Program> &all, const std::wstring &path, std::wstrin
     all.push_back({name, path, icon_of(path), place, stem(path) + L" " + stem(target), target, made});
 }
 
-static void look_in(std::vector<Program> &all, std::vector<std::wstring> &targets, const std::wstring &dir, int depth) {
+HICON icon_for(const std::wstring &path) { return icon_of(path); }
+
+std::wstring target_of(const std::wstring &path) {
+    if (!same(PathFindExtensionW(path.c_str()), L".lnk")) return path;
+    std::wstring target, place;
+    leads_somewhere(path, target, place);
+    // File Explorer's shortcut leads to a place of the shell, not to a file.
+    if (target.empty() && same(stem(path), L"File Explorer")) {
+        wchar_t dir[MAX_PATH];
+        GetWindowsDirectoryW(dir, MAX_PATH);
+        target = std::wstring(dir) + L"\\explorer.exe";
+    }
+    return target;
+}
+
+static void look_in(std::vector<Program> &all, std::vector<std::wstring> &targets, const std::wstring &dir, int depth,
+                    const std::wstring &folder = L"") {
     WIN32_FIND_DATAW f;
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &f);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
         std::wstring name = f.cFileName, path = dir + L"\\" + name, target, place;
         if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (name[0] != L'.' && depth < 4 && !same(name, L"Startup")) look_in(all, targets, path, depth + 1);
+            if (name[0] != L'.' && depth < 4 && !same(name, L"Startup")) {
+                SHFILEINFOW info{};
+                SHGetFileInfoW(path.c_str(), 0, &info, sizeof info, SHGFI_DISPLAYNAME);
+                look_in(all, targets, path, depth + 1, depth ? folder : std::wstring(info.szDisplayName));
+            }
         } else if (name.size() > 4 && same(name.substr(name.size() - 4), L".lnk") && leads_somewhere(path, target, place)) {
+            const size_t had = all.size();
             add(all, path, translated(dir, f.cFileName), target, place,
                 static_cast<ULONGLONG>(f.ftCreationTime.dwHighDateTime) << 32 | f.ftCreationTime.dwLowDateTime);
+            if (all.size() > had) all.back().folder = folder;
             targets.push_back(target);
         }
     } while (FindNextFileW(h, &f));

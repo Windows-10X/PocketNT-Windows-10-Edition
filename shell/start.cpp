@@ -52,19 +52,48 @@ struct Item {
     RECT r;       // in the scrolled content
     int program;
     bool tile;
+    std::wstring folder;  // a folder's row, where program is -1
+    bool inside = false;  // in an open folder
 };
 static std::vector<Item> g_items;
+static std::vector<std::pair<int, std::wstring>> g_heads;  // the Windows 10 look's letters and titles: x in g_head_x, y
+static std::vector<int> g_head_x;
+static std::vector<std::wstring> g_open;  // folders
+static bool g_rail, g_search;  // the rail shows its names; the search box is there
 static int g_pinned_title = -1, g_new_title = -1, g_apps_title = -1;
+
+static int rail_width() { return px(48); }
+static int list_width() { return px(272); }
+static bool searching() { return g_search || !g_typed.empty(); }
 
 static SIZE size() {
     RECT work = ui::work_area();
+    if (ui::classic) {
+        const int w = g_pins.empty() ? rail_width() + list_width() : px(656);
+        return {std::min<int>(w, work.right - work.left), std::min<int>(px(560), work.bottom - work.top)};
+    }
     int w = px(600), h = px(620), gap = px(12);
     return {std::min<int>(w, work.right - work.left - 2 * gap), std::min<int>(h, work.bottom - work.top - 2 * gap)};
 }
-static RECT search_box() { return {px(28), px(20), size().cx - px(28), px(56)}; }
-static RECT view() { return {px(12), px(68), size().cx - px(12), size().cy - px(56)}; }
+static RECT search_box() {
+    if (ui::classic) return {rail_width() + px(8), px(8), rail_width() + list_width() - px(8), px(40)};
+    return {px(28), px(20), size().cx - px(28), px(56)};
+}
+static RECT view() {
+    if (ui::classic) return {rail_width(), searching() ? px(48) : 0, size().cx - px(12), size().cy};
+    return {px(12), px(68), size().cx - px(12), size().cy - px(56)};
+}
+// The Windows 10 look's rail: menu and search at the top, the user and power at the bottom.
+enum class Rail { None, Menu, Search, User, Power };
+static int rail_wide() { return g_rail ? px(220) : rail_width(); }
+static RECT rail_button(Rail b) {
+    const int h = size().cy, row = px(48);
+    const int top = b == Rail::Menu ? 0 : b == Rail::Search ? row : b == Rail::User ? h - 2 * row : h - row;
+    return {0, top, rail_wide(), top + row};
+}
 static RECT power_button() {
     SIZE s = size();
+    if (ui::classic) return rail_button(Rail::Power);
     return {s.cx - px(68), s.cy - px(48), s.cx - px(28), s.cy - px(8)};
 }
 
@@ -94,6 +123,10 @@ static void layout() {
     RECT v = view();
     int width = v.right - v.left, y = 0;
     g_pinned_title = g_new_title = g_apps_title = -1;
+    g_heads.clear();
+    g_head_x.clear();
+    if (ui::classic) width = std::min(width, list_width());
+    const int row = ui::classic ? px(36) : px(44);
     if (!g_typed.empty()) {
         // Best first: found in the name, then in the other names, the English one leading; earlier is better.
         std::vector<std::pair<int, int>> found;
@@ -104,8 +137,64 @@ static void layout() {
         }
         std::sort(found.begin(), found.end());
         for (auto &[rank, i] : found) {
-            g_items.push_back({{px(8), y, width - px(8), y + px(44)}, i, false});
-            y += px(44);
+            g_items.push_back({{px(ui::classic ? 0 : 8), y, width - px(ui::classic ? 0 : 8), y + row}, i, false});
+            y += row;
+        }
+    } else if (ui::classic) {
+        auto head = [&](int x, int &at, const std::wstring &text) {
+            g_heads.push_back({at, text});
+            g_head_x.push_back(x);
+            at += row;
+        };
+        auto app = [&](int i, bool inside) {
+            g_items.push_back({{0, y, width, y + row}, i, false, L"", inside});
+            y += row;
+        };
+        if (std::vector<int> fresh = programs::recent(g_all); !fresh.empty()) {
+            head(0, y, text_of(Text::Recent));
+            for (int i : fresh) app(i, false);
+        }
+        // Apps and folders together, by name, under their first letters.
+        std::vector<std::pair<std::wstring, int>> entries;
+        for (size_t i = 0; i < g_all.size(); i++) {
+            if (g_all[i].folder.empty()) entries.push_back({g_all[i].name, static_cast<int>(i)});
+            else if (std::none_of(entries.begin(), entries.end(), [&](const auto &e) { return e.second < 0 && e.first == g_all[i].folder; }))
+                entries.push_back({g_all[i].folder, -1});
+        }
+        std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+            return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a.first.c_str(), -1, b.first.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
+        });
+        wchar_t letter = 0;
+        for (const auto &[name, i] : entries) {
+            wchar_t first = name.empty() ? L'#' : static_cast<wchar_t>(towupper(name[0]));
+            if (!iswalpha(first)) first = L'#';
+            if (first != letter) head(0, y, std::wstring(1, letter = first));
+            if (i >= 0) {
+                app(i, false);
+                continue;
+            }
+            g_items.push_back({{0, y, width, y + row}, -1, false, name});
+            y += row;
+            if (std::find(g_open.begin(), g_open.end(), name) == g_open.end()) continue;
+            for (size_t k = 0; k < g_all.size(); k++)
+                if (g_all[k].folder == name) app(static_cast<int>(k), true);
+        }
+        // The pinned programs as tiles beside the list, where there is room.
+        const int tile = px(96), gap = px(4), x0 = list_width() + px(16), space = v.right - v.left - x0;
+        const int columns = std::min(3, (space + gap) / (tile + gap));
+        int ty = 0, n = 0;
+        std::vector<int> seen;
+        if (columns > 0) {
+            for (const std::wstring &path : g_pins) {
+                const int i = index_of(path);
+                if (i < 0 || std::find(seen.begin(), seen.end(), i) != seen.end()) continue;
+                if (seen.empty()) head(x0, ty, ui::word(ui::Word::Pinned));
+                seen.push_back(i);
+                const int x = x0 + n % columns * (tile + gap), top = ty + n / columns * (tile + gap);
+                g_items.push_back({{x, top, x + tile, top + tile}, i, true});
+                n++;
+            }
+            if (n) y = std::max(y, ty + (n + columns - 1) / columns * (tile + gap));
         }
     } else {
         int margin = px(12), columns = std::max(1, (width - 2 * margin) / px(88)), cell = (width - 2 * margin) / columns, n = 0;
@@ -165,12 +254,46 @@ static void paint(int from, int to) {
     title(g_pinned_title, ui::word(ui::Word::Pinned));
     title(g_new_title, text_of(Text::Recent));
     title(g_apps_title, ui::word(ui::Word::Apps));
+    for (size_t i = 0; i < g_heads.size(); i++) {
+        const int top = g_heads[i].first - g_scroll, x = g_head_x[i];
+        if (top >= to || top + px(36) <= from) continue;
+        c.text(g_heads[i].second.c_str(), {x + px(8), top, x + list_width(), top + px(36)}, ui::kText, ui::font(13));
+    }
     for (size_t i = 0; i < g_items.size(); i++) {
         RECT r = g_items[i].r;
         OffsetRect(&r, 0, -g_scroll);
         if (r.bottom <= from || r.top >= to) continue;
+        const bool marked = static_cast<int>(i) == g_selected;
+        if (ui::classic) {
+            const Item &item = g_items[i];
+            if (item.tile) {
+                const Program &p = g_all[item.program];
+                const int side = px(32);
+                c.fill(r, marked ? ui::kHover : ui::kActive);
+                c.icon(p.icon, (r.left + r.right - side) / 2, r.top + px(24), side);
+                c.text(p.name.c_str(), {r.left + px(6), r.bottom - px(24), r.right - px(4), r.bottom - px(4)}, ui::kText, ui::font(11));
+                continue;
+            }
+            if (marked) c.fill(r, ui::kHover);
+            const int side = px(24), x = r.left + px(item.inside ? 36 : 8), y = (r.top + r.bottom - side) / 2;
+            if (item.program < 0) {
+                static HICON folder = [] {
+                    SHSTOCKICONINFO info{};
+                    info.cbSize = sizeof info;
+                    return SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &info)) ? info.hIcon : nullptr;
+                }();
+                c.icon(folder, x, y, side);
+                c.text(item.folder.c_str(), {x + px(36), r.top, r.right - px(32), r.bottom}, ui::kText, ui::font(12));
+                const bool open = std::find(g_open.begin(), g_open.end(), item.folder) != g_open.end();
+                c.symbol(open ? 0xE70E : 0xE70D, {r.right - px(32), r.top, r.right - px(8), r.bottom}, ui::kFaint, 10);
+            } else {
+                c.icon(g_all[item.program].icon, x, y, side);
+                c.text(g_all[item.program].name.c_str(), {x + px(36), r.top, r.right - px(8), r.bottom}, ui::kText, ui::font(12));
+            }
+            continue;
+        }
         const Program &p = g_all[g_items[i].program];
-        if (static_cast<int>(i) == g_selected) c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(5), ui::kHover);
+        if (marked) c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(5), ui::kHover);
         int side = px(32);
         if (g_items[i].tile) {
             c.icon(p.icon, (r.left + r.right - side) / 2, r.top + px(12), side);
@@ -215,26 +338,33 @@ static void paint_frame() {
     if (!g_frame || g_frame->width != s.cx || g_frame->height != s.cy) g_frame = std::make_unique<Canvas>(s.cx, s.cy);
     Canvas &c = *g_frame;
     c.fill({0, 0, s.cx, s.cy}, ui::kPanel);
-    c.fill({0, v.bottom, s.cx, s.cy}, ui::kBar);
-    c.fill({0, v.bottom, s.cx, v.bottom + 1}, ui::kBorder);
+    if (!ui::classic) {
+        c.fill({0, v.bottom, s.cx, s.cy}, ui::kBar);
+        c.fill({0, v.bottom, s.cx, v.bottom + 1}, ui::kBorder);
+    }
     RECT box = search_box();
-    c.round(box, px(17), ui::kBorder);
-    c.round({box.left + 1, box.top + 1, box.right - 1, box.bottom - 1}, px(16), ui::kField);
+    if (!ui::classic || searching()) {
+    c.round(box, ui::radius(px(17)), ui::kBorder);
+    c.round({box.left + 1, box.top + 1, box.right - 1, box.bottom - 1}, ui::radius(px(16)), ui::kField);
     c.symbol(0xE721, {box.left + px(6), box.top, box.left + px(38), box.bottom}, ui::kFaint, 14);
+    const RECT inside{box.left + px(42), box.top, box.right - px(12), box.bottom};
+    c.text(g_typed.empty() ? ui::word(ui::Word::SearchHint) : g_typed.c_str(), inside, g_typed.empty() ? ui::kFaint : ui::kText, ui::font(13));
+    }
     RECT text{box.left + px(42), box.top, box.right - px(12), box.bottom};
-    c.text(g_typed.empty() ? ui::word(ui::Word::SearchHint) : g_typed.c_str(), text, g_typed.empty() ? ui::kFaint : ui::kText, ui::font(13));
     SIZE typed{};
     SelectObject(c.dc, ui::font(13));
     GetTextExtentPoint32W(c.dc, g_typed.c_str(), static_cast<int>(g_typed.size()), &typed);
 
     wchar_t user[64] = L"";
     GetEnvironmentVariableW(L"USERNAME", user, 64);
+    if (!ui::classic) {
     RECT foot{px(28), v.bottom, s.cx / 2, s.cy};
     c.round({foot.left, s.cy - px(42), foot.left + px(28), s.cy - px(14)}, px(14), ui::kActive);
     c.symbol(0xE77B, {foot.left, s.cy - px(42), foot.left + px(28), s.cy - px(14)}, ui::kText, 14);
     c.text(user, {foot.left + px(38), foot.top, foot.right, foot.bottom}, ui::kText, ui::font(12));
     c.symbol(0xE7E8, power_button(), ui::kText, 16);
-    c.panel(px(8), ui::kBorder);
+    }
+    c.panel(ui::radius(px(8)), ui::kBorder);
     const int at = std::min<int>(text.left + typed.cx, text.right);
     SetCaretPos(Canvas::from_right ? s.cx - 1 - at : at, box.top + px(9));
     g_frame_old = false;
@@ -245,8 +375,9 @@ static void place() {
     if (!g_shown || !g_frame) return;
     const float left = 1 - std::min<float>(1, static_cast<float>(GetTickCount64() - g_opened) / kSlideTime);
     const RECT work = ui::work_area();
-    const int x = taskbar::in_the_middle() ? std::max<int>(work.left + px(12), (work.left + work.right - g_frame->width) / 2) : work.left + px(12);
-    g_frame->show(g_window, x, work.bottom - px(12) - g_frame->height + static_cast<int>(left * left * px(24)),
+    const int gap = ui::classic ? 0 : px(12);
+    const int x = taskbar::in_the_middle() ? std::max<int>(work.left + gap, (work.left + work.right - g_frame->width) / 2) : work.left;
+    g_frame->show(g_window, x, work.bottom - gap - g_frame->height + static_cast<int>(left * left * px(24)),
                   255 - static_cast<int>(left * 150));
 }
 
@@ -266,6 +397,21 @@ static void draw() {
         c.round({s.cx - px(8), at, s.cx - px(5), at + len}, px(1), ui::kFaint, 160);
     }
     c.opaque(edge);
+    if (ui::classic) {
+        const RECT rail{0, 0, rail_wide(), s.cy};
+        c.fill(rail, g_rail ? ui::kBar : ui::kPanel);
+        wchar_t user[64] = L"";
+        GetEnvironmentVariableW(L"USERNAME", user, 64);
+        const struct { Rail b; wchar_t glyph; const wchar_t *name; } buttons[] = {
+            {Rail::Menu, 0xE700, ui::word(ui::Word::Start)}, {Rail::Search, 0xE721, ui::word(ui::Word::SearchHint)},
+            {Rail::User, 0xE77B, user}, {Rail::Power, 0xE7E8, ui::word(ui::Word::Power)}};
+        for (const auto &b : buttons) {
+            const RECT r = rail_button(b.b);
+            c.symbol(b.glyph, {0, r.top, rail_width(), r.bottom}, ui::kText, 16);
+            if (g_rail) c.text(b.name, {rail_width(), r.top, r.right - px(8), r.bottom}, ui::kText, ui::font(12));
+        }
+        c.opaque(rail);
+    }
     place();
 }
 
@@ -311,6 +457,8 @@ static void hide() {
 static void show() {
     g_shown = true;
     g_typed.clear();
+    g_open.clear();
+    g_rail = g_search = false;
     g_scroll = 0;
     g_selected = -1;
     g_opened = GetTickCount64();
@@ -337,6 +485,12 @@ static void launch(int item) {
         }
         hide();
         ui::open(file.c_str(), args.c_str());
+    } else if (item >= 0 && item < static_cast<int>(g_items.size()) && g_items[item].program < 0) {
+        const std::wstring name = g_items[item].folder;
+        if (!std::erase(g_open, name)) g_open.push_back(name);
+        layout();
+        g_list_old = true;
+        draw();
     } else if (item >= 0 && item < static_cast<int>(g_items.size())) {
         hide();
         programs::start(g_all[g_items[item].program]);
@@ -346,7 +500,7 @@ static void launch(int item) {
 static int item_at(int x, int y) {
     RECT v = view();
     POINT p{x, y};
-    if (!PtInRect(&v, p)) return -1;
+    if (!PtInRect(&v, p) || (ui::classic && g_rail && x < rail_wide())) return -1;
     p.x -= v.left;
     p.y += g_scroll - v.top;
     for (size_t i = 0; i < g_items.size(); i++)
@@ -380,7 +534,7 @@ static void move(int dx, int dy) {
         for (size_t i = 0; i < g_items.size(); i++) {
             const RECT &r = g_items[i].r;
             LONG x = (r.left + r.right) / 2 - fx, y = (r.top + r.bottom) / 2 - fy;
-            if (dx ? (x * dx <= 0 || y) : y * dy <= 0) continue;
+            if (dx ? (x * dx <= 0 || labs(y) > (ui::classic ? px(48) : 0)) : y * dy <= 0) continue;
             LONG away = labs(x) + labs(y) * 8;
             if (away < least) least = away, best = static_cast<int>(i);
         }
@@ -410,6 +564,8 @@ static void item_menu(int item, POINT at) {
     HMENU menu = ui::popup_menu();
     AppendMenuW(menu, MF_STRING, 1, ui::word(pinned == g_pins.end() ? ui::Word::Pin : ui::Word::Unpin));
     AppendMenuW(menu, MF_STRING, 2, ui::word(ui::Word::ToDesktop));
+    const bool on_bar = taskbar::pinned(g_all[program].path);
+    AppendMenuW(menu, MF_STRING, 4, on_bar ? L"Unpin from taskbar" : L"Pin to taskbar");
     if (programs::can_limit(g_all[program])) AppendMenuW(menu, MF_STRING, 3, text_of(Text::NoAdmin));
     UINT command = TrackPopupMenu(menu, Canvas::menu(TPM_RETURNCMD), at.x, at.y, 0, g_window, nullptr);
     DestroyMenu(menu);
@@ -418,6 +574,7 @@ static void item_menu(int item, POINT at) {
         hide();
         return programs::start_limited(p);
     }
+    if (command == 4) taskbar::set_pinned(g_all[program].path, !on_bar);
     if (command == 2) programs::to_desktop(g_all[program]);
     if (command != 1) return;
     if (pinned == g_pins.end()) g_pins.push_back(g_all[program].path);
@@ -521,7 +678,23 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             if (!click) return 0;
             RECT power = power_button(), search = search_box();
             POINT p{x, y};
-            caret(PtInRect(&search, p));
+            if (ui::classic && x < rail_wide()) {
+                auto on = [&](Rail b) { const RECT r = rail_button(b); return PtInRect(&r, p) != 0; };
+                if (on(Rail::Power)) {
+                    power_menu(w, Canvas::on_screen(w, {px(200), size().cy - px(48)}));
+                } else if (on(Rail::Search)) {
+                    g_search = true, g_rail = false, g_frame_old = g_list_old = true;
+                    layout();
+                    caret(true);
+                    draw();
+                } else {
+                    g_rail = !g_rail, g_frame_old = true;
+                    draw();
+                }
+                return 0;
+            }
+            g_rail = false;
+            caret((!ui::classic || searching()) && PtInRect(&search, p));
             if (PtInRect(&power, p)) {
                 power_menu(w, Canvas::on_screen(w, {power.right, power.top}));
             } else if (int item = item_at(x, y); item >= 0) {
@@ -530,7 +703,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_RBUTTONUP:
-            if (int item = item_at(x, y); item >= 0) {
+            if (int item = item_at(x, y); item >= 0 && g_items[item].program >= 0) {
                 select(item);
                 item_menu(item, Canvas::on_screen(w, pointer));
             }

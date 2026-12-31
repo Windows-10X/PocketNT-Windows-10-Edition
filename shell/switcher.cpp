@@ -76,8 +76,8 @@ static void draw() {
         const Entry &e = g_all[i];
         RECT r = tile(i);
         if (i == g_selected) {
-            c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(8), ui::kAccent);
-            c.round({r.left + px(4), r.top + px(4), r.right - px(4), r.bottom - px(4)}, px(6), ui::kPanel);
+            c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, ui::radius(px(8)), ui::kAccent);
+            c.round({r.left + px(4), r.top + px(4), r.right - px(4), r.bottom - px(4)}, ui::radius(px(6)), ui::kPanel);
         }
         c.icon(e.icon, r.left + px(12), r.top + px(12), px(16));
         c.text(e.title.c_str(), {r.left + px(36), r.top + px(8), r.right - px(g_held ? 12 : 40), r.top + px(32)}, ui::kText, ui::font(12));
@@ -88,7 +88,7 @@ static void draw() {
         else
             c.icon(e.icon, r.left + (tile_width() - px(32)) / 2, top + (room - px(32)) / 2, px(32));
     }
-    c.panel(px(8), ui::kBorder);
+    c.panel(ui::radius(px(8)), ui::kBorder);
     c.show(g_window, (work.left + work.right - w) / 2, std::max<int>(work.top, (work.top + work.bottom - h) / 2));
 }
 

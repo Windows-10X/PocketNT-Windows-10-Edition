@@ -16,6 +16,7 @@ namespace ui {
 
 static std::atomic<int> g_dpi{96};
 static LOGFONTW g_base;
+bool classic = true;
 
 COLORREF kBar, kPanel, kBorder, kHover, kActive, kField, kText, kFaint, kAccent, kAlert;
 
