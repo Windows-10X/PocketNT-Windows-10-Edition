@@ -6,4 +6,4 @@
 
 PocketNT Windows 10 Edition is regular PocketNT with a Windows 10 mode/theme
 
-READ THE FULL DESCRIPTION ON THE OFFICIAL PocketNT GITHUB src="https://github.com/everettjf/PocketNT/tree/main"
+READ THE FULL DESCRIPTION ON THE OFFICIAL PocketNT GITHUB: https://github.com/everettjf/PocketNT/tree/main
