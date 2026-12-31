@@ -2,7 +2,7 @@
 
 # PocketNT Windows 10 Edition
 
-**Run Windows programs on Android, and in beta on Linux and macOS: ARM64 natively, x64 and 32-bit x86 too.**
+**Run Windows programs on Android in a Windows 10 look.**
 
 PocketNT Windows 10 Edition is regular PocketNT with a Windows 10 mode/theme
 
